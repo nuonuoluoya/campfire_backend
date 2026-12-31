@@ -386,17 +386,35 @@ test('故障模拟（P0-2）：缺源稿、缺编号锁、删一补一静默替�
   fs.writeFileSync(path.join(tmp, 'content/private-art.json'), JSON.stringify('!'.repeat(1100)))
   assert.throws(() => buildAll({ prodRoot: tmp, clientRoot }), /封面 art/)
 
-  // 5) 地图文件名缺少或错配内容哈希 / 仍使用数组下标 after -> 必须阻断发布
+  // 5) 地图文件名缺少或错配内容哈希 / 损坏图片 / 残留未引用文件 / 数组下标 after -> 必须阻断发布
   fs.writeFileSync(path.join(tmp, 'content/private-art.json'), JSON.stringify(fakeValidJpegBase64))
+  const validJpeg1x1 = Buffer.from(
+    'ffd8ffe000104a46494600010100000100010000ffdb004300080606070605080707070909080a0c140d0c0b0b0c1912130f141d1a1f1e1d1a1c1c20242e2720222c231c1c2837292c30313434341f27393d38323c2e333432ffc0000b080001000101011100ffc40014000100000000000000000000000000000009ffc40014100100000000000000000000000000000000ffda0008010100003f00d2cf20ffd9',
+    'hex'
+  )
   const withBadMap = makeRec('yijian')
   withBadMap.D.chapters[0].steps[0].maps = [{ id: 'm1', title: '图', file: 'area.deadbeef.jpg', after: 0 }]
   fs.writeFileSync(path.join(tmp, 'content/yijian.json'), JSON.stringify(withBadMap, null, 2))
   fs.mkdirSync(path.join(tmp, 'content/maps/yijian'), { recursive: true })
-  fs.writeFileSync(path.join(tmp, 'content/maps/yijian/area.deadbeef.jpg'), Buffer.from(fakeValidJpegBase64, 'base64'))
+  fs.writeFileSync(path.join(tmp, 'content/maps/yijian/area.deadbeef.jpg'), validJpeg1x1)
   assert.throws(() => buildAll({ prodRoot: tmp, clientRoot }), /afterKey/)
 
   delete withBadMap.D.chapters[0].steps[0].maps[0].after
   withBadMap.D.chapters[0].steps[0].maps[0].afterKey = 'r0-0'
   fs.writeFileSync(path.join(tmp, 'content/yijian.json'), JSON.stringify(withBadMap, null, 2))
   assert.throws(() => buildAll({ prodRoot: tmp, clientRoot }), /哈希与内容不符/)
+
+  // 伪造魔数的损坏图片阻断
+  const realHash = contentTool.mapHash(validJpeg1x1)
+  const corruptName = 'area.' + realHash + '.jpg'
+  withBadMap.D.chapters[0].steps[0].maps[0].file = corruptName
+  fs.writeFileSync(path.join(tmp, 'content/yijian.json'), JSON.stringify(withBadMap, null, 2))
+  fs.unlinkSync(path.join(tmp, 'content/maps/yijian/area.deadbeef.jpg'))
+  fs.writeFileSync(path.join(tmp, 'content/maps/yijian', corruptName), Buffer.from(fakeValidJpegBase64, 'base64'))
+  assert.throws(() => buildAll({ prodRoot: tmp, clientRoot }), /已损坏/)
+
+  // 合法图片 + 残留未引用原图 -> 必须阻断
+  fs.writeFileSync(path.join(tmp, 'content/maps/yijian', corruptName), validJpeg1x1)
+  fs.writeFileSync(path.join(tmp, 'content/maps/yijian/area.jpg'), validJpeg1x1)
+  assert.throws(() => buildAll({ prodRoot: tmp, clientRoot }), /未被攻略引用的残留地图文件/)
 })

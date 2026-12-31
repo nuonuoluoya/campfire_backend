@@ -143,6 +143,7 @@ function buildAll(options = {}) {
         }
       }
       const files = content.collectMapFiles(rec.D)
+      content.checkUnreferencedMaps(contentDir, rec.D.id, files)
       if (!files.length) continue
       mapHashes[rec.D.id] = {}
       for (const name of files) {
