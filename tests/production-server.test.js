@@ -11,13 +11,20 @@ const { DatabaseSync } = require('node:sqlite')
 const prodRoot = path.resolve(__dirname, '..')
 const { createJournal } = require('../server/index')
 const { hash } = require('../server/core')
-const { buildAll } = require('../scripts/verify')
+const { buildAll, validateArt } = require('../scripts/verify')
 
 const appId = 'wx-prod-test-app'
 const appSecret = 'test-secret-never-log'
 const ownerCode = 'owner-code'
 const guestCode = 'guest-code'
 const ownerProfile = hash(appId, 'wx-openid-' + ownerCode)
+
+// 生成一个满足 JPEG 魔数（FFD8FF ... FFD9）且 >= 4096 字节的测试图片 Base64
+const fakeValidJpegBase64 = Buffer.concat([
+  Buffer.from([0xff, 0xd8, 0xff, 0xe0]),
+  Buffer.alloc(4200, 0x11),
+  Buffer.from([0xff, 0xd9])
+]).toString('base64')
 
 function revision(data) {
   const s = JSON.stringify(data)
@@ -26,10 +33,10 @@ function revision(data) {
   return ('00000000' + (h >>> 0).toString(16)).slice(-8)
 }
 
-function createSyntheticPrivateDir() {
+function createSyntheticPrivateDir(includeV2 = true) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'campfire-backend-priv-'))
   fs.mkdirSync(path.join(dir, 'books'), { recursive: true })
-  fs.mkdirSync(path.join(dir, 'v2/books'), { recursive: true })
+  if (includeV2) fs.mkdirSync(path.join(dir, 'v2/books'), { recursive: true })
 
   const v1Book = {
     id: 'demo-priv', title: '测试私有卷', version: '1.0', scope: '测试', sources: [],
@@ -42,13 +49,14 @@ function createSyntheticPrivateDir() {
     collections: [{ title: '道具', note: '', rows: [['地图', '领取', '', 0, 'b0-0']] }]
   }
 
-  for (const [sub, body] of [['', v1Book], ['v2', v2Book]]) {
+  const targets = includeV2 ? [['', v1Book], ['v2', v2Book]] : [['', v1Book]]
+  for (const [sub, body] of targets) {
     const rev = revision(body)
     const meta = {
       id: body.id, title: body.title, version: body.version, tag: '测试', theme: 'green', rev,
       chapters: 1, steps: 1, tasks: 1, total: 1, groups: 1, items: 1, coverIndex: 1, endingKey: 'r0-0'
     }
-    const catalog = { format: 1, rev: revision([meta]), books: [meta], art: { demo: true } }
+    const catalog = { format: 1, rev: revision([meta]), books: [meta], art: fakeValidJpegBase64 }
     const base = sub ? path.join(dir, sub) : dir
     fs.writeFileSync(path.join(base, 'books', `${body.id}.${rev}.json`), JSON.stringify(body), 'utf8')
     fs.writeFileSync(path.join(base, 'catalog.json'), JSON.stringify(catalog), 'utf8')
@@ -140,18 +148,20 @@ function setupProdServer(t, privateDir) {
   return { call, login }
 }
 
+test('故障模拟（P0-1）：当 v2 私有书库缺失时，即使 v1 正常，/ready 也必须返回 503', async t => {
+  const onlyV1Dir = createSyntheticPrivateDir(false)
+  t.after(() => fs.rmSync(onlyV1Dir, { recursive: true, force: true }))
+  const { call } = setupProdServer(t, onlyV1Dir)
+
+  const ready = await call('/ready', undefined, '', 'GET')
+  assert.equal(ready.status, 503)
+  assert.deepEqual(ready.data, { ok: false })
+})
+
 test('真实生产后端：/ready 就绪检查、授权账号隔离、v1/v2 私有书库与普通账号 403 拦截', async t => {
-  const manifest = buildAll()
-  let privRoot
-  if (manifest.private.count > 0) {
-    privRoot = path.join(prodRoot, 'static/test-private-root')
-    fs.rmSync(privRoot, { recursive: true, force: true })
-    fs.mkdirSync(path.join(privRoot, 'v2'), { recursive: true })
-    fs.cpSync(path.join(prodRoot, 'static/private'), privRoot, { recursive: true })
-    fs.cpSync(path.join(prodRoot, 'static/private'), path.join(privRoot, 'v2'), { recursive: true })
-  } else {
-    privRoot = createSyntheticPrivateDir()
-  }
+  const manifest = buildAll({ backendOnly: true })
+  assert.equal(manifest.backendOnly, true)
+  const privRoot = createSyntheticPrivateDir(true)
   t.after(() => fs.rmSync(privRoot, { recursive: true, force: true }))
 
   const { call, login } = setupProdServer(t, privRoot)
@@ -184,7 +194,7 @@ test('真实生产后端：/ready 就绪检查、授权账号隔离、v1/v2 私�
   assert.equal(v1Cat.status, 200)
   assert.equal(v2Cat.status, 200)
   assert.ok(v2Cat.data.catalog.books.length >= 1)
-  assert.ok(v2Cat.data.catalog.art !== undefined)
+  validateArt(v2Cat.data.catalog.art)
 
   for (const m of v2Cat.data.catalog.books) {
     const res = await call('/journal', { op: 'book', profile: ownerProfile, id: m.id, rev: m.rev, format: 2 }, ownerToken)
@@ -203,7 +213,7 @@ test('真实生产后端：/ready 就绪检查、授权账号隔离、v1/v2 私�
 })
 
 test('真实生产后端：v2 存档字段、历史版本事务保留（最多 10 份）与 companion 降级保护', async t => {
-  const privRoot = createSyntheticPrivateDir()
+  const privRoot = createSyntheticPrivateDir(true)
   t.after(() => fs.rmSync(privRoot, { recursive: true, force: true }))
   const { call, login } = setupProdServer(t, privRoot)
   const ownerToken = await login(ownerCode)
@@ -257,4 +267,62 @@ test('真实生产后端：v2 存档字段、历史版本事务保留（最多 1
   }, ownerToken)
   assert.equal(downgradeAttempt.status, 409)
   assert.equal(downgradeAttempt.data.code, 'UPGRADE_REQUIRED')
+})
+
+test('故障模拟（P0-2）：缺源稿、缺编号锁、删一补一静默替换、封面替换为 1100 无效字符均必须阻断', t => {
+  // 1) validateArt 拒绝 1,100 个无效字符和非图片 Base64
+  assert.throws(() => validateArt('x'.repeat(1100)), /Base64|字节/)
+  assert.throws(() => validateArt(Buffer.from('not-an-image'.repeat(600)).toString('base64')), /JPEG\/PNG\/WebP/)
+  assert.ok(validateArt(fakeValidJpegBase64) > 4096)
+
+  const clientRoot = path.resolve(prodRoot, '../Campfire')
+  if (!fs.existsSync(path.join(clientRoot, 'scripts/content.js'))) return
+  const contentTool = require(path.join(clientRoot, 'scripts/content'))
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'campfire-gate-'))
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }))
+  fs.cpSync(path.join(prodRoot, 'server'), path.join(tmp, 'server'), { recursive: true })
+  fs.cpSync(path.join(prodRoot, 'deploy'), path.join(tmp, 'deploy'), { recursive: true })
+
+  // 2) 全部源稿缺失时，默认（requireContent=true）必须阻断，不允许返回 0 册清单
+  assert.throws(() => buildAll({ prodRoot: tmp, clientRoot }), /缺少本机 content/)
+
+  // 构造 1 册公开 + 11 册私有（含真实 v2 锁与合法 JPEG 封面）
+  fs.mkdirSync(path.join(tmp, 'content'), { recursive: true })
+  const makeRec = (id, coverIndex) => {
+    const D = {
+      id, title: '测试 ' + id, version: '1.0', scope: '测试', sources: [],
+      chapters: [{ title: '序章', intro: '', steps: [{ id: 0, title: '出发', tip: '', items: [['must', '主线', '首步', '', 0, 'r0-0']] }] }],
+      collections: [{ title: '道具', note: '', rows: [['物品', '领取', '', 0, 'b0-0']] }]
+    }
+    return { tag: '测试', theme: 'green', ...(coverIndex !== undefined ? { coverIndex } : {}), endingKey: 'r0-0', D }
+  }
+  const locks = {}
+  const privIds = Array.from({ length: 11 }, (_, i) => i === 0 ? 'first' : 'priv-' + i)
+  for (const id of ['yijian', ...privIds]) {
+    const rec = makeRec(id, id === 'yijian' ? undefined : 1)
+    fs.writeFileSync(path.join(tmp, 'content', id + '.json'), JSON.stringify(rec, null, 2))
+    locks[id] = contentTool.lockPositions(rec.D)
+  }
+  fs.writeFileSync(path.join(tmp, 'content/private-art.json'), JSON.stringify(fakeValidJpegBase64))
+
+  // 3) 编号锁丢失时禁止静默重建
+  assert.throws(() => buildAll({ prodRoot: tmp, clientRoot }), /缺少历史编号锁/)
+
+  // 写入完整锁后正常通过
+  fs.writeFileSync(path.join(tmp, 'content.lock.json'), JSON.stringify(locks, null, 2))
+  const ok = buildAll({ prodRoot: tmp, clientRoot })
+  assert.equal(ok.public.count, 1)
+  assert.equal(ok.private.count, 11)
+
+  // 4) 删除 first 并补入 replacement 维持 11 册 -> 必须拦截静默替换
+  fs.unlinkSync(path.join(tmp, 'content/first.json'))
+  fs.writeFileSync(path.join(tmp, 'content/replacement.json'), JSON.stringify(makeRec('replacement', 1), null, 2))
+  assert.throws(() => buildAll({ prodRoot: tmp, clientRoot }), /历史已锁定书目.*first/)
+
+  // 恢复 first、删掉 replacement，把封面替换成 1,100 无效字符 -> 必须拦截
+  fs.unlinkSync(path.join(tmp, 'content/replacement.json'))
+  fs.writeFileSync(path.join(tmp, 'content/first.json'), JSON.stringify(makeRec('first', 1), null, 2))
+  fs.writeFileSync(path.join(tmp, 'content/private-art.json'), JSON.stringify('!'.repeat(1100)))
+  assert.throws(() => buildAll({ prodRoot: tmp, clientRoot }), /封面 art/)
 })

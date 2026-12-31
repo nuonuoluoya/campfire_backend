@@ -76,8 +76,12 @@ function readiness(pool) {
     await pool.execute('SELECT owner_key, game_id, rev, payload FROM journey_save_history LIMIT 0', [])
     await pool.execute('SELECT token_hash, owner_key, expires_ms FROM journey_sessions LIMIT 0', [])
     if (process.env.JOURNEY_OWNER_PROFILE || process.env.JOURNEY_OWNER_OPENID) {
-      const catalog = JSON.parse((await readPrivate('catalog.json', 512 * 1024)).toString('utf8'))
-      if (catalog.format !== 1 || !Array.isArray(catalog.books) || !catalog.rev) return false
+      for (const file of ['catalog.json', 'v2/catalog.json']) {
+        const catalog = JSON.parse((await readPrivate(file, 512 * 1024)).toString('utf8'))
+        if (catalog.format !== 1 || !Array.isArray(catalog.books) || !catalog.books.length || !catalog.rev) {
+          return false
+        }
+      }
     }
     return true
   }
