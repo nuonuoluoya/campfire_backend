@@ -134,6 +134,14 @@ function buildAll(options = {}) {
   const collectMaps = (recs, outBase) => {
     const mapHashes = {}
     for (const [, rec] of recs) {
+      for (const ch of rec.D.chapters || []) {
+        for (const st of ch.steps || []) {
+          for (const m of st.maps || []) {
+            check(!(Number.isInteger(m.after) && m.after >= 0 && !m.afterKey),
+              '地图仍使用数组下标 after 定位，请先运行 content.js 迁移为 afterKey · ' + rec.D.id + '/' + m.id)
+          }
+        }
+      }
       const files = content.collectMapFiles(rec.D)
       if (!files.length) continue
       mapHashes[rec.D.id] = {}
@@ -142,6 +150,7 @@ function buildAll(options = {}) {
         check(fs.existsSync(src), '缺少攻略引用的地图文件 · ' + rec.D.id + '/' + name)
         const buf = fs.readFileSync(src)
         content.validateMapImage(buf, rec.D.id + '/' + name)
+        content.verifyMapHash(name, buf, rec.D.id + '/' + name)
         const dest = path.join(prodRoot, outBase, 'maps', rec.D.id, name)
         fs.mkdirSync(path.dirname(dest), { recursive: true })
         fs.writeFileSync(dest, buf)

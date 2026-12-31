@@ -385,4 +385,18 @@ test('故障模拟（P0-2）：缺源稿、缺编号锁、删一补一静默替�
   fs.writeFileSync(path.join(tmp, 'content/first.json'), JSON.stringify(makeRec('first', 1), null, 2))
   fs.writeFileSync(path.join(tmp, 'content/private-art.json'), JSON.stringify('!'.repeat(1100)))
   assert.throws(() => buildAll({ prodRoot: tmp, clientRoot }), /封面 art/)
+
+  // 5) 地图文件名缺少或错配内容哈希 / 仍使用数组下标 after -> 必须阻断发布
+  fs.writeFileSync(path.join(tmp, 'content/private-art.json'), JSON.stringify(fakeValidJpegBase64))
+  const withBadMap = makeRec('yijian')
+  withBadMap.D.chapters[0].steps[0].maps = [{ id: 'm1', title: '图', file: 'area.deadbeef.jpg', after: 0 }]
+  fs.writeFileSync(path.join(tmp, 'content/yijian.json'), JSON.stringify(withBadMap, null, 2))
+  fs.mkdirSync(path.join(tmp, 'content/maps/yijian'), { recursive: true })
+  fs.writeFileSync(path.join(tmp, 'content/maps/yijian/area.deadbeef.jpg'), Buffer.from(fakeValidJpegBase64, 'base64'))
+  assert.throws(() => buildAll({ prodRoot: tmp, clientRoot }), /afterKey/)
+
+  delete withBadMap.D.chapters[0].steps[0].maps[0].after
+  withBadMap.D.chapters[0].steps[0].maps[0].afterKey = 'r0-0'
+  fs.writeFileSync(path.join(tmp, 'content/yijian.json'), JSON.stringify(withBadMap, null, 2))
+  assert.throws(() => buildAll({ prodRoot: tmp, clientRoot }), /哈希与内容不符/)
 })
