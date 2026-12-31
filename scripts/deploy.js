@@ -73,10 +73,22 @@ function main() {
     for (const [id, info] of Object.entries(manifest.public.books)) {
       run('scp', [...sshArgs(true), path.join(prodRoot, 'static/books', id + '.' + info.rev + '.json'), target + ':/var/lib/campfire/guides/v2/books/'])
     }
+    for (const [id, files] of Object.entries(manifest.public.maps || {})) {
+      run('ssh', [...sshArgs(), target, 'mkdir -p /var/lib/campfire/guides/v2/maps/' + id])
+      for (const name of Object.keys(files)) {
+        run('scp', [...sshArgs(true), path.join(prodRoot, 'static/maps', id, name), target + ':/var/lib/campfire/guides/v2/maps/' + id + '/'])
+      }
+    }
     run('scp', [...sshArgs(true), path.join(prodRoot, 'static/catalog.json'), target + ':/var/lib/campfire/guides/v2/catalog.json'])
 
     for (const [id, info] of Object.entries(manifest.private.books)) {
       run('scp', [...sshArgs(true), path.join(prodRoot, 'static/private/books', id + '.' + info.rev + '.json'), target + ':/var/lib/campfire/private/v2/books/'])
+    }
+    for (const [id, files] of Object.entries(manifest.private.maps || {})) {
+      run('ssh', [...sshArgs(), target, 'mkdir -p /var/lib/campfire/private/v2/maps/' + id])
+      for (const name of Object.keys(files)) {
+        run('scp', [...sshArgs(true), path.join(prodRoot, 'static/private/maps', id, name), target + ':/var/lib/campfire/private/v2/maps/' + id + '/'])
+      }
     }
     run('scp', [...sshArgs(true), path.join(prodRoot, 'static/private/catalog.json'), target + ':/var/lib/campfire/private/v2/catalog.json'])
 
@@ -89,14 +101,18 @@ function main() {
       manifest.public.catalogSha256 + '  /var/lib/campfire/guides/v2/catalog.json',
       manifest.private.catalogSha256 + '  /var/lib/campfire/private/v2/catalog.json',
       ...Object.entries(manifest.public.books).map(([id, info]) => info.sha256 + '  /var/lib/campfire/guides/v2/books/' + id + '.' + info.rev + '.json'),
-      ...Object.entries(manifest.private.books).map(([id, info]) => info.sha256 + '  /var/lib/campfire/private/v2/books/' + id + '.' + info.rev + '.json')
+      ...Object.entries(manifest.private.books).map(([id, info]) => info.sha256 + '  /var/lib/campfire/private/v2/books/' + id + '.' + info.rev + '.json'),
+      ...Object.entries(manifest.public.maps || {}).flatMap(([id, files]) => Object.entries(files).map(([name, h]) => h + '  /var/lib/campfire/guides/v2/maps/' + id + '/' + name)),
+      ...Object.entries(manifest.private.maps || {}).flatMap(([id, files]) => Object.entries(files).map(([name, h]) => h + '  /var/lib/campfire/private/v2/maps/' + id + '/' + name))
     ]
     run('ssh', [...sshArgs(), target, 'tr -d "\\r" | bash -s'], [
       'set -euo pipefail',
       'chmod 644 /var/lib/campfire/guides/v2/catalog.json /var/lib/campfire/guides/v2/books/*.json',
+      '[ -d /var/lib/campfire/guides/v2/maps ] && find /var/lib/campfire/guides/v2/maps -type d -exec chmod 755 {} + && find /var/lib/campfire/guides/v2/maps -type f -exec chmod 644 {} + || true',
       'chown -R root:lighthouse /var/lib/campfire/private/v2',
       'chmod 750 /var/lib/campfire/private/v2 /var/lib/campfire/private/v2/books',
       'chmod 640 /var/lib/campfire/private/v2/catalog.json /var/lib/campfire/private/v2/books/*.json',
+      '[ -d /var/lib/campfire/private/v2/maps ] && find /var/lib/campfire/private/v2/maps -type d -exec chmod 750 {} + && find /var/lib/campfire/private/v2/maps -type f -exec chmod 640 {} + || true',
       'sha256sum -c <<\'EOF\'',
       ...checksumLines,
       'EOF',

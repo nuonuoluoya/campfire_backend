@@ -5,7 +5,7 @@ const { createHash, randomBytes } = require('node:crypto')
 const { readFileSync } = require('node:fs')
 const fs = require('node:fs/promises')
 const path = require('node:path')
-const { dispatch, hash } = require('./core')
+const { dispatch, hash, privateMap } = require('./core')
 const createStore = require('./mysql')
 const ttl = 1800
 const digest = token => createHash('sha256').update(token).digest('hex')
@@ -129,6 +129,29 @@ function createJournal({ pool, appId, appSecret, metrics }) {
       if (req.url === '/ready' && req.method === 'GET') {
         const ok = await ready()
         return send(res, ok ? 200 : 503, { ok })
+      }
+      const mapMatch = req.method === 'GET' && /^\/map\/([a-z][a-z0-9_-]{0,39})\/([a-z0-9][a-z0-9._-]{0,79}\.(?:webp|jpg|jpeg|png))$/.exec(req.url)
+      if (mapMatch) {
+        let op = 'map'
+        if (metrics) {
+          const start = Date.now()
+          res.once('finish', () => metrics(op, res.statusCode, Date.now() - start))
+        }
+        const match = /^Bearer ([a-zA-Z0-9_-]{43})$/.exec(req.headers.authorization || '')
+        const owner = match && await store.authenticate(digest(match[1]), Date.now())
+        if (!owner) throw error(401, 'SESSION')
+        const result = await privateMap(readPrivate, owner, appId, mapMatch[1], mapMatch[2])
+        if (!result.ok) {
+          const status = ({ AUTH: 403, FORBIDDEN: 403, INVALID: 400, NOT_FOUND: 404, UNAVAILABLE: 503 })[result.code] || 503
+          return send(res, status, result)
+        }
+        res.writeHead(200, {
+          'Content-Type': result.contentType,
+          'Content-Length': result.data.length,
+          'Cache-Control': 'private, no-store',
+          'X-Content-Type-Options': 'nosniff'
+        })
+        return res.end(result.data)
       }
       if (!['/session', '/journal'].includes(req.url)) throw error(404, 'PATH')
       let op = req.url.slice(1)

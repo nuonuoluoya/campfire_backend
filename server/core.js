@@ -200,4 +200,29 @@ async function dispatch(store, owner, event, appId, readPrivate) {
   return retryOrConflict(latest)
 }
 
-module.exports = { dispatch, hash }
+const mapFilePattern = /^[a-z0-9][a-z0-9._-]{0,79}\.(?:webp|jpg|jpeg|png)$/
+const mapMime = {
+  webp: 'image/webp',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png'
+}
+
+async function privateMap(readPrivate, owner, appId, id, file) {
+  if (!owner) return { ok: false, code: 'AUTH' }
+  if (!isLibraryOwner(appId, owner)) return forbidden
+  if (!validId(id) || id === publicId || !mapFilePattern.test(file)) return invalid
+  if (!readPrivate) return unavailable
+  const ext = file.slice(file.lastIndexOf('.') + 1)
+  const limit = 4 * 1024 * 1024
+  for (const rel of ['v2/maps/' + id + '/' + file, 'maps/' + id + '/' + file]) {
+    try {
+      const data = await readPrivate(rel, limit)
+      if (!Buffer.isBuffer(data) || !data.length || data.length > limit) continue
+      return { ok: true, data, contentType: mapMime[ext] || 'application/octet-stream' }
+    } catch (_) {}
+  }
+  return { ok: false, code: 'NOT_FOUND' }
+}
+
+module.exports = { dispatch, hash, privateMap }

@@ -34,6 +34,7 @@ function checkDeployConfigs(prodRoot = defaultProdRoot) {
   check(compose.includes('/ready'), 'compose.production.yaml 必须使用 /ready 真实就绪检查')
   const nginx = fs.readFileSync(path.join(prodRoot, 'deploy/nginx.https.conf'), 'utf8')
   check(nginx.includes('/guides/v2/catalog.json') && nginx.includes('/guides/catalog.json'), 'nginx.https.conf 缺少 v1/v2 目录路由')
+  check(nginx.includes('/guides/v2/maps/') && nginx.includes('/journey/map/'), 'nginx.https.conf 缺少公开/私有地图路由')
   check(nginx.includes('limit_req_zone') && nginx.includes('zone=campfire_session') && nginx.includes('zone=campfire_journal'),
     'nginx.https.conf 缺少 /journey/session 与 /journey/journal 限流配置')
   const indexSrc = fs.readFileSync(path.join(prodRoot, 'server/index.js'), 'utf8')
@@ -130,6 +131,27 @@ function buildAll(options = {}) {
     fs.mkdirSync(path.dirname(dest), { recursive: true })
     fs.writeFileSync(dest, body, 'utf8')
   }
+  const collectMaps = (recs, outBase) => {
+    const mapHashes = {}
+    for (const [, rec] of recs) {
+      const files = content.collectMapFiles(rec.D)
+      if (!files.length) continue
+      mapHashes[rec.D.id] = {}
+      for (const name of files) {
+        const src = path.join(contentDir, 'maps', rec.D.id, name)
+        check(fs.existsSync(src), '缺少攻略引用的地图文件 · ' + rec.D.id + '/' + name)
+        const buf = fs.readFileSync(src)
+        content.validateMapImage(buf, rec.D.id + '/' + name)
+        const dest = path.join(prodRoot, outBase, 'maps', rec.D.id, name)
+        fs.mkdirSync(path.dirname(dest), { recursive: true })
+        fs.writeFileSync(dest, buf)
+        mapHashes[rec.D.id][name] = sha256(dest)
+      }
+    }
+    return mapHashes
+  }
+  const publicMaps = collectMaps(pubRecords, 'static')
+  const privateMaps = collectMaps(privRecords, 'static/private')
   const lockText = JSON.stringify(locks, null, 2) + '\n'
   if (fs.readFileSync(lockPath, 'utf8').replace(/\r\n/g, '\n') !== lockText) {
     if (options.check) throw new Error('content.lock.json 未同步更新')
@@ -149,13 +171,15 @@ function buildAll(options = {}) {
     public: {
       count: pubBooks.length,
       catalogSha256: sha256(path.join(prodRoot, 'static/catalog.json')),
-      books: Object.fromEntries(pubBooks.map(m => [m.id, { rev: m.rev, sha256: sha256(path.join(prodRoot, 'static/books', m.id + '.' + m.rev + '.json')) }]))
+      books: Object.fromEntries(pubBooks.map(m => [m.id, { rev: m.rev, sha256: sha256(path.join(prodRoot, 'static/books', m.id + '.' + m.rev + '.json')) }])),
+      maps: publicMaps
     },
     private: {
       count: privBooks.length,
       catalogSha256: sha256(path.join(prodRoot, 'static/private/catalog.json')),
       artBytes: Buffer.byteLength(JSON.stringify(art)),
-      books: Object.fromEntries(privBooks.map(m => [m.id, { rev: m.rev, sha256: sha256(path.join(prodRoot, 'static/private/books', m.id + '.' + m.rev + '.json')) }]))
+      books: Object.fromEntries(privBooks.map(m => [m.id, { rev: m.rev, sha256: sha256(path.join(prodRoot, 'static/private/books', m.id + '.' + m.rev + '.json')) }])),
+      maps: privateMaps
     }
   }
   fs.writeFileSync(path.join(prodRoot, 'static/release-manifest.json'), JSON.stringify(manifest, null, 2) + '\n', 'utf8')

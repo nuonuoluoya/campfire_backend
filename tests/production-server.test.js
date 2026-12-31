@@ -269,6 +269,66 @@ test('真实生产后端：v2 存档字段、历史版本事务保留（最多 1
   assert.equal(downgradeAttempt.data.code, 'UPGRADE_REQUIRED')
 })
 
+test('真实生产后端：GET /map/:bookId/:file 私有地图鉴权、二进制返回、普通账号 403 与目录穿越拦截', async t => {
+  const privRoot = createSyntheticPrivateDir(true)
+  t.after(() => fs.rmSync(privRoot, { recursive: true, force: true }))
+  const mapDir = path.join(privRoot, 'v2/maps/demo-priv')
+  fs.mkdirSync(mapDir, { recursive: true })
+  const imgBuf = Buffer.from(fakeValidJpegBase64, 'base64')
+  fs.writeFileSync(path.join(mapDir, 'area.a1b2c3d4.jpg'), imgBuf)
+
+  const pool = createPool()
+  const prevOwner = process.env.JOURNEY_OWNER_PROFILE
+  const prevPrivDir = process.env.JOURNEY_PRIVATE_DIR
+  process.env.JOURNEY_OWNER_PROFILE = ownerProfile
+  process.env.JOURNEY_PRIVATE_DIR = privRoot
+  t.mock.method(global, 'fetch', async url => ({
+    ok: true,
+    json: async () => ({ openid: 'wx-openid-' + url.searchParams.get('js_code'), session_key: 'never' })
+  }))
+  const handler = createJournal({ pool, appId, appSecret })
+  t.after(() => {
+    pool.close()
+    if (prevOwner === undefined) delete process.env.JOURNEY_OWNER_PROFILE
+    else process.env.JOURNEY_OWNER_PROFILE = prevOwner
+    if (prevPrivDir === undefined) delete process.env.JOURNEY_PRIVATE_DIR
+    else process.env.JOURNEY_PRIVATE_DIR = prevPrivDir
+  })
+
+  const rawCall = async (url, method = 'GET', token = '', body = undefined) => {
+    const bytes = body !== undefined ? Buffer.from(JSON.stringify(body)) : Buffer.alloc(0)
+    const req = Object.assign(Readable.from(bytes.length ? [bytes] : []), {
+      url, method,
+      headers: { authorization: token ? 'Bearer ' + token : '', 'content-type': 'application/json', 'content-length': bytes.length }
+    })
+    const res = {}
+    await handler(req, {
+      writeHead(status, header) { res.status = status; res.header = header },
+      end(chunk) { res.body = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk || '')) }
+    })
+    return res
+  }
+  const ownerToken = JSON.parse((await rawCall('/session', 'POST', '', { code: ownerCode })).body.toString()).token
+  const guestToken = JSON.parse((await rawCall('/session', 'POST', '', { code: guestCode })).body.toString()).token
+
+  // 无令牌 401
+  assert.equal((await rawCall('/map/demo-priv/area.a1b2c3d4.jpg', 'GET')).status, 401)
+  // 普通账号 403 FORBIDDEN
+  const denied = await rawCall('/map/demo-priv/area.a1b2c3d4.jpg', 'GET', guestToken)
+  assert.equal(denied.status, 403)
+  assert.equal(JSON.parse(denied.body.toString()).code, 'FORBIDDEN')
+  // 公开书目不能走私有地图接口
+  assert.equal((await rawCall('/map/yijian/area.a1b2c3d4.jpg', 'GET', ownerToken)).status, 400)
+  // 目录穿越 404
+  assert.equal((await rawCall('/map/demo-priv/../catalog.json', 'GET', ownerToken)).status, 404)
+  // 授权账号读取私有地图成功，返回原始 JPEG 与 private, no-store
+  const ok = await rawCall('/map/demo-priv/area.a1b2c3d4.jpg', 'GET', ownerToken)
+  assert.equal(ok.status, 200)
+  assert.equal(ok.header['Content-Type'], 'image/jpeg')
+  assert.equal(ok.header['Cache-Control'], 'private, no-store')
+  assert.equal(ok.body.equals(imgBuf), true)
+})
+
 test('故障模拟（P0-2）：缺源稿、缺编号锁、删一补一静默替换、封面替换为 1100 无效字符均必须阻断', t => {
   // 1) validateArt 拒绝 1,100 个无效字符和非图片 Base64
   assert.throws(() => validateArt('x'.repeat(1100)), /Base64|字节/)
