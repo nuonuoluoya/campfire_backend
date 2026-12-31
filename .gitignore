@@ -1,0 +1,17 @@
+# 严禁将任何私有攻略、封面资源、凭据、私钥、备份数据或构建产物纳入版本库
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.ppk
+/content/
+content.lock.json
+node_modules/
+static/
+backups/
+*.sql
+*.sql.gz
+*.tar.gz
+!/server/schema.sql
+!/server/upgrade-history.sql

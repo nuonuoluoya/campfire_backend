@@ -1,0 +1,10 @@
+[Unit]
+Description=Campfire Journey daily save archive
+
+[Timer]
+OnCalendar=*-*-* 03:20:00 Asia/Shanghai
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

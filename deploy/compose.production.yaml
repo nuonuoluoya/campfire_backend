@@ -1,0 +1,64 @@
+name: campfire-prod
+
+services:
+  mysql:
+    image: public.ecr.aws/docker/library/mysql:8.4
+    env_file: /etc/campfire/mysql.env
+    restart: unless-stopped
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --innodb-buffer-pool-size=64M
+    volumes:
+      - mysqldata:/var/lib/mysql
+      - ../server/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u$$MYSQL_USER -p$$MYSQL_PASSWORD --silent"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [backend]
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: "3" }
+
+  api:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    env_file: /etc/campfire/backend.env
+    volumes:
+      - /var/lib/campfire/private:/private:ro
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    ports:
+      - "127.0.0.1:3220:8787"
+    depends_on:
+      mysql:
+        condition: service_healthy
+    networks: [backend]
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs: [/tmp]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: "3" }
+
+volumes:
+  mysqldata:
+    name: campfire_mysqldata
+
+networks:
+  backend:
+    name: campfire_backend
+    ipam:
+      config:
+        - subnet: 172.30.43.0/24
+          gateway: 172.30.43.1
