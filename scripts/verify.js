@@ -34,6 +34,8 @@ function checkDeployConfigs(prodRoot = defaultProdRoot) {
   check(compose.includes('/ready'), 'compose.production.yaml 必须使用 /ready 真实就绪检查')
   const nginx = fs.readFileSync(path.join(prodRoot, 'deploy/nginx.https.conf'), 'utf8')
   check(nginx.includes('/guides/v2/catalog.json') && nginx.includes('/guides/catalog.json'), 'nginx.https.conf 缺少 v1/v2 目录路由')
+  check(nginx.includes('limit_req_zone') && nginx.includes('zone=campfire_session') && nginx.includes('zone=campfire_journal'),
+    'nginx.https.conf 缺少 /journey/session 与 /journey/journal 限流配置')
   const indexSrc = fs.readFileSync(path.join(prodRoot, 'server/index.js'), 'utf8')
   check(indexSrc.includes('v2/catalog.json'), 'server/index.js /ready 探针必须同时校验 v2/catalog.json')
   const verifySrc = fs.readFileSync(path.join(prodRoot, 'deploy/verify.cjs'), 'utf8')
